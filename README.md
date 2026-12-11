@@ -1,8 +1,6 @@
 # zcode-think-translate
 
-> ZCode 插件 · 自动翻译思维链（COT）和回复正文
-
-每次 ZCode 完成回复后，本插件通过 `Stop` hook 拦截输出，将思维链（`<thinking>` 块）和正文翻译成目标语言，以 `additionalContext` 的形式追加到对话中展示。
+ZCode 插件，在每轮回复结束后自动翻译思维链（COT）和正文，译文追加在对话末尾供参考。
 
 思路参考自 [dsh-think-translate](https://github.com/UncleK/dsh-think-translate)，针对 ZCode 插件体系重新实现。
 
@@ -23,15 +21,17 @@
 
 ## 安装
 
-### 1. 添加本地测试市场
+### 1. 克隆仓库
 
-在 ZCode 中打开 **插件市场 → 添加 → 添加插件市场**，粘贴下面这个目录：
-
-```
-C:\Users\Frankey\repos\zcode-think-translate
+```bash
+git clone https://github.com/FrankeyLing/zcode-think-translate.git
 ```
 
-### 2. 安装插件
+### 2. 添加本地测试市场
+
+在 ZCode 中打开 **插件市场 → 添加 → 添加插件市场**，粘贴克隆后的仓库目录路径。
+
+### 3. 安装插件
 
 在 **个人 → dev-zcode-think-translate → Think Translate** 中点击**安装**。
 
@@ -69,7 +69,7 @@ C:\Users\Frankey\repos\zcode-think-translate
 }
 ```
 
-### 使用本地 DeepSeek 代理
+### 使用本地 LLM 接口
 
 ```jsonc
 {
@@ -87,8 +87,8 @@ C:\Users\Frankey\repos\zcode-think-translate
 
 ## 注意事项
 
-- **Google 翻译在中国大陆被墙**，需要代理（通过 curl 自动读取系统代理环境变量 `HTTPS_PROXY` / `HTTP_PROXY`）。Bing 同理。
-- 译文以 `additionalContext` 追加到对话，会进入模型上下文。长时间会话中可设 `enabled: false` 或 `maxCharsPerBlock: 500` 控制上下文增长。
+- Google 翻译和 Bing 翻译需要代理，插件通过 curl 自动读取 `HTTPS_PROXY` / `HTTP_PROXY` 环境变量。
+- 译文以 `additionalContext` 追加到对话，会进入模型上下文。长时间会话中可设 `maxCharsPerBlock: 500` 控制上下文增长，或用 `translate_toggle` 随时暂停。
 - 插件不修改原始对话内容，原文始终保留。
 
 ---
