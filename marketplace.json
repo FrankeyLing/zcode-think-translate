@@ -1,0 +1,15 @@
+{
+  "name": "dev-zcode-think-translate",
+  "plugins": [
+    {
+      "name": "zcode-think-translate",
+      "source": ".",
+      "version": "0.1.0",
+      "displayName": "Think Translate",
+      "displayName_i18n": { "zh-CN": "思维链翻译" },
+      "description": "Translate ZCode thinking blocks (COT) and response body into your language.",
+      "description_i18n": { "zh-CN": "自动翻译 ZCode 的思维链（COT）和回复正文，支持谷歌、必应和 LLM 接口。" },
+      "category": "productivity"
+    }
+  ]
+}

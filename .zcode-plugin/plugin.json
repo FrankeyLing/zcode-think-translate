@@ -1,0 +1,14 @@
+{
+  "name": "zcode-think-translate",
+  "version": "0.1.0",
+  "description": "Translate ZCode thinking blocks (COT) and response body into your language. Supports Google, Bing, and any OpenAI-compatible LLM.",
+  "author": { "name": "FrankeyLing" },
+  "hooks": "./hooks/hooks.json",
+  "mcpServers": {
+    "zcode-think-translate": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/mcp-server.mjs"],
+      "description": "Translation configuration and utilities"
+    }
+  }
+}
