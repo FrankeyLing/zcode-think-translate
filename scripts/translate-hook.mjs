@@ -5,19 +5,22 @@
  * Reads the conversation transcript from stdin (ZCode hook JSON),
  * extracts thinking blocks (COT) and text blocks from the latest
  * assistant turn(s), translates them via a provider chain, and
- * returns { additionalContext } to show the translation inline.
+ * writes the result to a cache file for the side panel to display.
+ * Returns {} — zero context pollution.
  *
- * Config file: ~/.zcode/cli/zcode-think-translate.json
+ * Config file:  ~/.zcode/cli/zcode-think-translate.json
+ * Cache dir:    ~/.zcode/cli/zcode-think-translate/cache/
  */
 
 import { execFileSync } from 'child_process';
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
-import { join, dirname } from 'path';
+import { join } from 'path';
 import { homedir } from 'os';
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
 const CONFIG_PATH = join(homedir(), '.zcode', 'cli', 'zcode-think-translate.json');
+const CACHE_DIR   = join(homedir(), '.zcode', 'cli', 'zcode-think-translate', 'cache');
 
 const DEFAULT_CONFIG = {
   enabled: true,
@@ -316,6 +319,9 @@ async function main() {
   const cfg = loadConfig();
   if (!cfg.enabled) { process.stdout.write('{}'); return; }
 
+  // Identify session (env var injected by ZCode hook runner, also in stdin JSON)
+  const sessionId = hookData.session_id || process.env.CLAUDE_SESSION_ID || 'unknown';
+
   // ZCode / Claude Code passes the conversation as transcript or messages
   const transcript = hookData.transcript || hookData.messages || [];
   const assistantMsgs = transcript.filter(m => m.role === 'assistant');
@@ -326,47 +332,47 @@ async function main() {
     ? assistantMsgs
     : [assistantMsgs[assistantMsgs.length - 1]];
 
-  const outputParts = [];
+  const turns = [];
 
   for (let i = 0; i < toTranslate.length; i++) {
     const msg = toTranslate[i];
     const { thinking, text } = extractBlocks(msg.content);
-    const turnLabel = cfg.translateAllTurns && toTranslate.length > 1
-      ? ` (第 ${assistantMsgs.indexOf(msg) + 1}/${assistantMsgs.length} 轮)`
-      : '';
+    const turnEntry = { turnIndex: cfg.translateAllTurns ? assistantMsgs.indexOf(msg) : 0 };
 
-    // ── Thinking / COT ──────────────────────────────────────────────────────
+    // ── Thinking / COT ────────────────────────────────────────────────────────
     if (cfg.translateThinking && thinking) {
       const limited = maybeLimit(thinking, cfg.maxCharsPerBlock);
-      let translated;
       try {
-        translated = translateText(limited, cfg);
+        turnEntry.thinking = translateText(limited, cfg);
       } catch (e) {
-        translated = `⚠️ 翻译失败: ${e.message}`;
+        turnEntry.thinking = `⚠️ 翻译失败: ${e.message}`;
       }
-      outputParts.push(`### 🧠 思维链（COT）译文${turnLabel}\n\n${translated}`);
     }
 
-    // ── Response body ───────────────────────────────────────────────────────
+    // ── Response body ─────────────────────────────────────────────────────────
     if (cfg.translateBody && text) {
       const limited = maybeLimit(text, cfg.maxCharsPerBlock);
-      let translated;
       try {
-        translated = translateText(limited, cfg);
+        turnEntry.body = translateText(limited, cfg);
       } catch (e) {
-        translated = `⚠️ 翻译失败: ${e.message}`;
+        turnEntry.body = `⚠️ 翻译失败: ${e.message}`;
       }
-      outputParts.push(`### 📝 正文译文${turnLabel}\n\n${translated}`);
     }
+
+    if (turnEntry.thinking || turnEntry.body) turns.push(turnEntry);
   }
 
-  if (outputParts.length === 0) { process.stdout.write('{}'); return; }
+  if (turns.length === 0) { process.stdout.write('{}'); return; }
 
-  const additionalContext =
-    `> 🌐 *[zcode-think-translate] 以下为自动翻译，仅供参考，不影响对话逻辑*\n\n` +
-    outputParts.join('\n\n---\n\n');
+  // Write to cache file — panel polls this directory
+  const timestamp = Date.now();
+  mkdirSync(CACHE_DIR, { recursive: true });
+  const filename = `session_${sessionId}_${timestamp}.json`;
+  const entry = { sessionId, timestamp, targetLang: cfg.targetLang, turns };
+  writeFileSync(join(CACHE_DIR, filename), JSON.stringify(entry, null, 2), 'utf8');
 
-  process.stdout.write(JSON.stringify({ additionalContext }));
+  // Return empty — no context pollution
+  process.stdout.write('{}');
 }
 
 main().catch(err => {

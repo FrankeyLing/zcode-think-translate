@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>翻译</title>
+  <style>
+    :root { color-scheme: light dark; }
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; font: 13px/1.5 system-ui, sans-serif; }
+    body { padding: 8px; overflow-y: auto; background: Canvas; color: CanvasText; }
+
+    #status-bar {
+      font-size: 11px; color: GrayText;
+      padding: 4px 0 8px; border-bottom: 1px solid ButtonBorder;
+      margin-bottom: 8px; display: flex; align-items: center; gap: 6px;
+    }
+    #status-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #toggle-btn {
+      flex-shrink: 0; font: 11px system-ui; padding: 1px 7px;
+      border: 1px solid ButtonBorder; background: ButtonFace; color: ButtonText;
+      border-radius: 3px; cursor: pointer;
+    }
+    #toggle-btn:hover { opacity: 0.8; }
+
+    #empty { color: GrayText; font-size: 12px; padding: 24px 0; text-align: center; }
+
+    .block { margin-bottom: 10px; }
+    .block-hdr {
+      display: flex; align-items: center; gap: 5px; cursor: pointer;
+      user-select: none; font-size: 12px; font-weight: 600;
+      padding: 3px 0; border-bottom: 1px solid ButtonBorder; margin-bottom: 5px;
+    }
+    .arrow { display: inline-block; transition: transform 0.15s; font-size: 10px; }
+    .block-hdr.collapsed .arrow { transform: rotate(-90deg); }
+    .block-body { font-size: 12.5px; line-height: 1.65; }
+    .block-body.hidden { display: none; }
+
+    pre { background: ButtonFace; border: 1px solid ButtonBorder; padding: 7px 9px;
+          border-radius: 4px; overflow-x: auto; margin: 5px 0; font-size: 11.5px; }
+    code { font-family: ui-monospace, monospace; font-size: 0.93em; }
+    pre code { background: none; padding: 0; }
+    code:not(pre code) { background: ButtonFace; padding: 1px 4px; border-radius: 3px; }
+    p  { margin: 4px 0; }
+    h3 { font-size: 13px; margin: 8px 0 3px; }
+    hr { border: none; border-top: 1px solid ButtonBorder; margin: 8px 0; }
+    strong { font-weight: 600; }
+    strong { font-weight: 600; }
+
+    #nav {
+      display: flex; gap: 6px; justify-content: center; align-items: center;
+      padding-top: 8px; border-top: 1px solid ButtonBorder; margin-top: 6px;
+    }
+    .nav-btn {
+      font: 11px system-ui; padding: 1px 9px;
+      border: 1px solid ButtonBorder; background: ButtonFace; color: ButtonText;
+      border-radius: 3px; cursor: pointer;
+    }
+    .nav-btn:disabled { opacity: 0.35; cursor: default; }
+    .nav-btn:not(:disabled):hover { opacity: 0.8; }
+    #nav-lbl { font-size: 11px; color: GrayText; min-width: 50px; text-align: center; }
+  </style>
+</head>
+<body>
+  <div id="status-bar">
+    <span id="status-text">正在连接…</span>
+    <button id="toggle-btn" title="开关翻译">⏸ 暂停</button>
+  </div>
+  <div id="empty">等待翻译结果…</div>
+  <div id="main" style="display:none">
+    <div class="block" id="cot-block" style="display:none">
+      <div class="block-hdr collapsed" id="cot-hdr">
+        <span class="arrow">▾</span><span>🧠 思维链（COT）</span>
+      </div>
+      <div class="block-body hidden" id="cot-body"></div>
+    </div>
+    <div class="block">
+      <div class="block-hdr" id="body-hdr">
+        <span class="arrow">▾</span><span>📝 正文</span>
+      </div>
+      <div class="block-body" id="body-body"></div>
+    </div>
+  </div>
+  <div id="nav" style="display:none">
+    <button class="nav-btn" id="prev-btn" disabled>‹ 上一条</button>
+    <span id="nav-lbl"></span>
+    <button class="nav-btn" id="next-btn" disabled>下一条 ›</button>
+  </div>
+
+  <script>
+  'use strict';
+
+  // ── MCP postMessage client (JSON-RPC 2.0) ────────────────────────────────────
+  class McpClient {
+    constructor() {
+      this._id = 0; this._pending = new Map();
+      window.addEventListener('message', e => {
+        const d = e.data;
+        if (!d || d.jsonrpc !== '2.0' || d.id === undefined) return;
+        const p = this._pending.get(d.id); if (!p) return;
+        this._pending.delete(d.id);
+        d.error ? p.reject(new Error(d.error.message || 'RPC error')) : p.resolve(d.result);
+      });
+    }
+    _send(m) { window.parent.postMessage(m, '*'); }
+    request(method, params = {}) {
+      return new Promise((ok, err) => {
+        const id = ++this._id;
+        this._pending.set(id, { resolve: ok, reject: err });
+        this._send({ jsonrpc: '2.0', id, method, params });
+        setTimeout(() => { if (this._pending.delete(id)) err(new Error('timeout')); }, 15000);
+      });
+    }
+    async initialize() {
+      await this.request('initialize', {
+        protocolVersion: '2024-11-05',
+        clientInfo: { name: 'zcode-think-translate-panel', version: '0.2.0' },
+        capabilities: {}
+      });
+      this._send({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} });
+    }
+    async callTool(name, args = {}) {
+      return this.request('tools/call', { name, arguments: args });
+    }
+  }
+
+  // ── Minimal Markdown → HTML ───────────────────────────────────────────────────
+  function mdToHtml(raw) {
+    if (!raw) return '';
+    // Stash fenced code blocks
+    const cb = [];
+    let t = raw.replace(/```([^\n]*)\n?([\s\S]*?)```/g, (_, lang, code) => {
+      cb.push({ lang, code });
+      return `\x00CB${cb.length - 1}\x00`;
+    });
+    // Escape HTML in non-code parts
+    t = t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    // Inline code
+    t = t.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+    // Bold/italic
+    t = t.replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>');
+    t = t.replace(/\*\*(.+?)\*\*/g,     '<strong>$1</strong>');
+    t = t.replace(/\*([^*\n]+)\*/g,     '<em>$1</em>');
+    // Headings (h1–h3)
+    t = t.replace(/^### (.+)$/gm, '<h3>$1</h3>');
+    t = t.replace(/^## (.+)$/gm,  '<h3>$1</h3>');
+    t = t.replace(/^# (.+)$/gm,   '<h3>$1</h3>');
+    // HR
+    t = t.replace(/^---+$/gm, '<hr>');
+    // Paragraphs: split on blank lines
+    t = t.split(/\n{2,}/).map(para => {
+      para = para.trim();
+      if (!para) return '';
+      // Don't wrap block-level elements
+      if (/^<(h[1-6]|hr|pre|ul|ol|li|blockquote)/.test(para)) return para;
+      // Convert single newlines within paragraph to <br>
+      return '<p>' + para.replace(/\n/g, '<br>') + '</p>';
+    }).join('');
+    // Restore code blocks
+    t = t.replace(/\x00CB(\d+)\x00/g, (_, i) => {
+      const { lang, code } = cb[+i];
+      const safe = code.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+      return `<pre><code${lang ? ` class="language-${lang}"` : ''}>${safe}</code></pre>`;
+    });
+    return t;
+  }
+
+  // ── State ─────────────────────────────────────────────────────────────────────
+  const client   = new McpClient();
+  let lastTs     = 0;
+  let history    = [];   // cache entries, newest first (max 10)
+  let histIdx    = 0;    // currently displayed index
+  let enabled    = true;
+
+  const $stTxt  = document.getElementById('status-text');
+  const $empty  = document.getElementById('empty');
+  const $main   = document.getElementById('main');
+  const $nav    = document.getElementById('nav');
+  const $cotBlk = document.getElementById('cot-block');
+  const $cotHdr = document.getElementById('cot-hdr');
+  const $cotBdy = document.getElementById('cot-body');
+  const $bodyBdy= document.getElementById('body-body');
+  const $prev   = document.getElementById('prev-btn');
+  const $next   = document.getElementById('next-btn');
+  const $navLbl = document.getElementById('nav-lbl');
+  const $toggle = document.getElementById('toggle-btn');
+
+  // ── Collapsible COT header ────────────────────────────────────────────────────
+  $cotHdr.addEventListener('click', () => {
+    const c = $cotHdr.classList.toggle('collapsed');
+    $cotBdy.classList.toggle('hidden', c);
+  });
+
+  // ── Toggle button ─────────────────────────────────────────────────────────────
+  $toggle.addEventListener('click', async () => {
+    try {
+      const r  = await client.callTool('translate_toggle');
+      const jt = JSON.parse(r.content[0].text);
+      enabled = !enabled;
+      $toggle.textContent = enabled ? '⏸ 暂停' : '▶ 开启';
+      $stTxt.textContent  = jt;
+    } catch(e) { $stTxt.textContent = '操作失败: ' + e.message; }
+  });
+
+  // ── Navigation ────────────────────────────────────────────────────────────────
+  $prev.addEventListener('click', () => {
+    if (histIdx < history.length - 1) { histIdx++; renderEntry(history[histIdx]); }
+  });
+  $next.addEventListener('click', () => {
+    if (histIdx > 0) { histIdx--; renderEntry(history[histIdx]); }
+  });
+
+  // ── Render one cache entry ────────────────────────────────────────────────────
+  function renderEntry(entry) {
+    if (!entry) return;
+    const turns   = entry.turns || [];
+    const thinking = turns.map(t => t.thinking).filter(Boolean).join('\n\n---\n\n');
+    const body     = turns.map(t => t.body).filter(Boolean).join('\n\n---\n\n');
+
+    if (thinking) {
+      $cotBlk.style.display = '';
+      $cotBdy.innerHTML = mdToHtml(thinking);
+    } else {
+      $cotBlk.style.display = 'none';
+    }
+    $bodyBdy.innerHTML = body
+      ? mdToHtml(body)
+      : '<p style="color:GrayText">（无正文翻译）</p>';
+
+    const time = new Date(entry.timestamp).toLocaleTimeString();
+    $stTxt.textContent = '上次翻译于 ' + time;
+    $empty.style.display = 'none';
+    $main.style.display  = '';
+
+    const showNav = history.length > 1;
+    $nav.style.display = showNav ? '' : 'none';
+    if (showNav) {
+      $navLbl.textContent = `${histIdx + 1} / ${history.length}`;
+      $prev.disabled = histIdx >= history.length - 1;
+      $next.disabled = histIdx <= 0;
+    }
+  }
+
+  // ── Polling ───────────────────────────────────────────────────────────────────
+  async function fetchLatest() {
+    try {
+      const r    = await client.callTool('translate_get_latest', { after: lastTs });
+      const data = JSON.parse(r.content[0].text);
+      if (data.found && data.entry) {
+        lastTs = data.entry.timestamp;
+        history.unshift(data.entry);
+        if (history.length > 10) history.pop();
+        histIdx = 0;
+        renderEntry(history[0]);
+      }
+    } catch { /* server busy or not ready — retry next tick */ }
+  }
+
+  // ── Startup ───────────────────────────────────────────────────────────────────
+  async function start() {
+    try {
+      await client.initialize();
+      $stTxt.textContent = '已连接，等待翻译…';
+      // Load recent history (all sessions)
+      try {
+        const r    = await client.callTool('translate_list_session', { limit: 10 });
+        const list = JSON.parse(r.content[0].text);
+        if (list.length > 0) {
+          history = list;
+          lastTs  = list[0].timestamp;
+          renderEntry(list[0]);
+        }
+      } catch { /* no history yet, fine */ }
+      setInterval(fetchLatest, 2000);
+    } catch(e) {
+      $stTxt.textContent = '连接失败: ' + e.message;
+    }
+  }
+
+  start();
+  </script>
+</body>
+</html>

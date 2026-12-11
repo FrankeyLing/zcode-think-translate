@@ -8,13 +8,14 @@
  * Config file: ~/.zcode/cli/zcode-think-translate.json
  */
 
-import { readFileSync, writeFileSync, existsSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from 'fs';
 import { join } from 'path';
 import { homedir } from 'os';
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
 const CONFIG_PATH = join(homedir(), '.zcode', 'cli', 'zcode-think-translate.json');
+const CACHE_DIR   = join(homedir(), '.zcode', 'cli', 'zcode-think-translate', 'cache');
 
 const DEFAULT_CONFIG = {
   enabled: true,
@@ -49,6 +50,23 @@ function saveConfig(cfg) {
 /** Strip resolved API key from config before exposing it to the model. */
 function safeConfig(cfg) {
   return { ...cfg, llm: { ...cfg.llm, apiKey: cfg.llm.apiKey ? '(configured)' : '' } };
+}
+
+// ── Cache helpers ─────────────────────────────────────────────────────────────
+
+/** Read all cache entries, sorted newest-first. */
+function readCacheEntries() {
+  if (!existsSync(CACHE_DIR)) return [];
+  try {
+    return readdirSync(CACHE_DIR)
+      .filter(f => f.endsWith('.json'))
+      .map(f => {
+        try { return JSON.parse(readFileSync(join(CACHE_DIR, f), 'utf8')); }
+        catch { return null; }
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.timestamp - a.timestamp);
+  } catch { return []; }
 }
 
 // ── Tool definitions ──────────────────────────────────────────────────────────
@@ -87,6 +105,29 @@ const TOOLS = [
     name: 'translate_toggle',
     description: 'Toggle translation on or off. Returns the new state.',
     inputSchema: { type: 'object', properties: {}, required: [] }
+  },
+  {
+    name: 'translate_get_latest',
+    description: 'Get the most recent translation entry from the cache. Used by the side panel to poll for new translations.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        after: { type: 'number', description: 'Only return an entry with timestamp strictly newer than this value (ms). Pass 0 or omit for the absolute latest.' }
+      },
+      required: []
+    }
+  },
+  {
+    name: 'translate_list_session',
+    description: 'List recent translation entries, optionally filtered by session ID.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: 'Filter by session ID. Omit to list across all sessions.' },
+        limit:     { type: 'number', description: 'Maximum entries to return (default 10).' }
+      },
+      required: []
+    }
   }
 ];
 
@@ -104,6 +145,20 @@ function handleToolCall(name, args) {
     saveConfig(cfg);
     const state = cfg.enabled ? '✅ 已开启' : '⏸️ 已暂停';
     return { content: [{ type: 'text', text: `翻译${state}` }] };
+  }
+
+  if (name === 'translate_get_latest') {
+    const after = Number(args?.after ?? 0);
+    const entries = readCacheEntries();
+    const entry = entries.find(e => e.timestamp > after) ?? null;
+    return { content: [{ type: 'text', text: JSON.stringify({ found: !!entry, entry }) }] };
+  }
+
+  if (name === 'translate_list_session') {
+    const { sessionId, limit = 10 } = args || {};
+    const entries = readCacheEntries();
+    const filtered = sessionId ? entries.filter(e => e.sessionId === sessionId) : entries;
+    return { content: [{ type: 'text', text: JSON.stringify(filtered.slice(0, Math.max(1, limit))) }] };
   }
 
   if (name === 'translate_config_set') {
@@ -148,11 +203,15 @@ function handleMsg(req) {
     if (method === 'initialize') {
       respond(id, {
         protocolVersion: '2024-11-05',
-        capabilities: { tools: {} },
-        serverInfo: { name: 'zcode-think-translate', version: '0.1.0' }
+        capabilities: { tools: {}, resources: {} },
+        serverInfo: { name: 'zcode-think-translate', version: '0.2.0' }
       });
     } else if (method === 'notifications/initialized') {
       // no response needed for notifications
+    } else if (method === 'resources/list') {
+      respond(id, { resources: [] });
+    } else if (method === 'resources/read') {
+      respondErr(id, -32602, 'No server-side resources registered');
     } else if (method === 'tools/list') {
       respond(id, { tools: TOOLS });
     } else if (method === 'tools/call') {
@@ -168,26 +227,29 @@ function handleMsg(req) {
   }
 }
 
-// Parse Content-Length framed messages from stdin
-let buf = Buffer.alloc(0);
-process.stdin.on('data', chunk => {
-  buf = Buffer.concat([buf, chunk]);
-  while (true) {
-    const str = buf.toString('utf8');
-    const sep = str.indexOf('\r\n\r\n');
-    if (sep === -1) break;
-    const header = str.slice(0, sep);
-    const clMatch = header.match(/Content-Length:\s*(\d+)/i);
-    if (!clMatch) { buf = buf.slice(sep + 4); continue; }
-    const bodyLen = parseInt(clMatch[1], 10);
-    const bodyStart = Buffer.byteLength(str.slice(0, sep + 4), 'utf8');
-    if (buf.length < bodyStart + bodyLen) break;
-    const body = buf.slice(bodyStart, bodyStart + bodyLen).toString('utf8');
-    buf = buf.slice(bodyStart + bodyLen);
-    try { handleMsg(JSON.parse(body)); } catch { /* ignore malformed */ }
-  }
-});
+// ── stdio server entry point (called by __zcode-plugin-host or directly) ──────
 
-process.stdin.on('end', () => process.exit(0));
-process.on('SIGTERM', () => process.exit(0));
-process.on('SIGINT',  () => process.exit(0));
+export async function main() {
+  let buf = Buffer.alloc(0);
+  process.stdin.on('data', chunk => {
+    buf = Buffer.concat([buf, chunk]);
+    while (true) {
+      const str = buf.toString('utf8');
+      const sep = str.indexOf('\r\n\r\n');
+      if (sep === -1) break;
+      const header = str.slice(0, sep);
+      const clMatch = header.match(/Content-Length:\s*(\d+)/i);
+      if (!clMatch) { buf = buf.slice(sep + 4); continue; }
+      const bodyLen = parseInt(clMatch[1], 10);
+      const bodyStart = Buffer.byteLength(str.slice(0, sep + 4), 'utf8');
+      if (buf.length < bodyStart + bodyLen) break;
+      const body = buf.slice(bodyStart, bodyStart + bodyLen).toString('utf8');
+      buf = buf.slice(bodyStart + bodyLen);
+      try { handleMsg(JSON.parse(body)); } catch { /* ignore malformed */ }
+    }
+  });
+
+  process.stdin.on('end', () => process.exit(0));
+  process.on('SIGTERM', () => process.exit(0));
+  process.on('SIGINT',  () => process.exit(0));
+}

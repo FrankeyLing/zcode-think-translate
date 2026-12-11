@@ -1,14 +1,38 @@
 {
   "name": "zcode-think-translate",
-  "version": "0.1.0",
-  "description": "Translate ZCode thinking blocks (COT) and response body into your language. Supports Google, Bing, and any OpenAI-compatible LLM.",
+  "version": "0.2.0",
+  "description": "Translate ZCode thinking blocks (COT) and response body into your language. Supports Google, Bing, and any OpenAI-compatible LLM. Results shown in a side panel with zero context pollution.",
   "author": { "name": "FrankeyLing" },
   "hooks": "./hooks/hooks.json",
   "mcpServers": {
     "zcode-think-translate": {
-      "command": "node",
-      "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/mcp-server.mjs"],
-      "description": "Translation configuration and utilities"
+      "type": "stdio",
+      "command": "C:\\Program Files\\ZCode\\ZCode.exe",
+      "args": [
+        "C:\\Program Files\\ZCode\\resources\\glm\\zcode.cjs",
+        "__zcode-plugin-host",
+        "${CLAUDE_PLUGIN_ROOT}/dist/server.mjs"
+      ],
+      "cwd": "${ZCODE_PROJECT_DIR}",
+      "env": {
+        "ELECTRON_RUN_AS_NODE": "1",
+        "ZCODE_PLUGIN_ID": "zcode-think-translate@dev-zcode-think-translate"
+      }
     }
+  },
+  "ui": {
+    "surfaces": [
+      {
+        "id": "zcode-think-translate",
+        "title": {
+          "zh-CN": "翻译",
+          "en-US": "Translation"
+        },
+        "icon": "languages",
+        "server": "zcode-think-translate",
+        "resourceUri": "ui://zcode-think-translate/panel.html",
+        "availability": "session"
+      }
+    ]
   }
 }

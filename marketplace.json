@@ -4,7 +4,7 @@
     {
       "name": "zcode-think-translate",
       "source": ".",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "displayName": "Think Translate",
       "displayName_i18n": { "zh-CN": "思维链翻译" },
       "description": "Translate ZCode thinking blocks (COT) and response body into your language.",
